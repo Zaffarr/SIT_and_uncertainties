@@ -1,4 +1,4 @@
-# Probabilistic sea ice thickness estimation in the Baltic Sea
+# Thick-ice focused probabilistic sea ice thickness estimation in the Baltic Sea
 
 Companion code (´SIT_and_uncertainties') for the manuscript in preparation:
 
@@ -31,7 +31,6 @@ SIT_and_uncertainties/       shared code
   phasea_loss_ablation.py    Phase A: loss ablation (Sect. [3.3], Table [3])
   phaseb_hpo.py              Phase B: loss hyperparameter optimisation (Sect. [3.4], Table [4])
   phasec_architectures.py    Phase C: architecture comparison, selection, CQR and evaluation (Sects. [3.5]-[3.6], Table [5])
-  slurm.sh                   an example of slurm settings to run code
 ```
 
 ## Data

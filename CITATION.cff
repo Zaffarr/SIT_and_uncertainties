@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using the metadata from this file."
+type: software
+title: "SIT_and_uncertainties"
+version: "v.1.0"
+doi: "10.5281/zenodo.25035731"
+date-released: "YYYY-MM-DD"
+repository-code: "https://github.com/Zaffar/SIT_and_uncertainties"
+license: MIT
+authors:
+  - family-names: Zaffar
+    given-names: Zaffar

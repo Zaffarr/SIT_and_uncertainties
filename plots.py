@@ -5,6 +5,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.gridspec as gridspec
+from mpl_toolkits.axes_grid1 import make_axes_locatable
+from matplotlib_scalebar.scalebar import ScaleBar
 from matplotlib.colors import LinearSegmentedColormap, BoundaryNorm, ListedColormap
 from scipy.stats import spearmanr, norm as sp_norm
 
@@ -20,6 +22,15 @@ N_GROUPS = 20
 N_PER_GROUP = 5
 MIN_THICK_IMGS = 25
 THICK_THRESH_CM = 15.0
+
+ICE_MIN_CM = ICE_MIN_NORM * MASK_SCALE
+PIXEL_KM = 0.5 #pixel size of 500m grid
+HH_DB = (-30.0, 0.0)  #dB bounds used to scale SAR HH to [0, 255] in the preprocessing
+HV_DB = (-40.0, 0.0)  #dB bounds used to scale SAR HV to [0, 255]
+SHOW_COLORBARS = True  # False: no colour bars
+PANEL_INCHES = 4.2 #size of one panel
+ICE_CMAP = LinearSegmentedColormap.from_list("ice_thickness", ["#00FFFF", "#00008B"], N=256)
+LAND_RGB, WATER_RGB = (0.18, 0.18, 0.18), (0.75, 0.75, 0.75)
 
 
 def plot_training_curves(hist, best_epoch, run_dir, title, final_metrics=None, panels=None):
@@ -612,157 +623,183 @@ def _sample_indices_with_thick_quota(true_masks, n_avail, total_needed=100, min_
     return chosen
 
 
-def _plot_examples_group(images_np, true_masks, q50_pred, qs_pred,
-                         outdir, label, idxs, filenames):
-    """8 columns: SAR, AMSR2, HIGHTSI, truth, q50, error, IW, coverage"""
-    n = len(idxs)
-    fig, axes = plt.subplots(n, 8, figsize=(24, 4 * n))
-    if n == 1:
-        axes = axes[np.newaxis, :]
-    ice_cmap = LinearSegmentedColormap.from_list("ice_thickness", ["#00FFFF", "#00008B"], N=256)
-
-    def _make_thickness_rgb(thickness_cm, true_t_cm=None):
-        ref = true_t_cm if true_t_cm is not None else thickness_cm
-        land_px = ref == 0.0
-        water_px = (ref > 0.0) & (ref <= 1.0)
-        ice_px = ref > ICE_MIN_NORM * MASK_SCALE
-        rgb = np.zeros((*thickness_cm.shape, 3), dtype=np.float32)
-        ice_colors = ice_cmap(np.clip(thickness_cm / MASK_SCALE, 0.0, 1.0))[..., :3]
-        rgb[land_px] = [0.18, 0.18, 0.18]
-        rgb[water_px] = [0.75, 0.75, 0.75]
-        rgb[ice_px] = ice_colors[ice_px]
-        if true_t_cm is not None:
-            halluc = (ref <= 1.0) & (thickness_cm >= HALLUC_THRESH_CM)
-            rgb[halluc] = ice_colors[halluc]
-        return rgb
-
-    def _add_thickness_colorbar(ax):
-        n_ice = 256
-        all_c = np.vstack([[[0.18, 0.18, 0.18, 1.0]], [[0.75, 0.75, 0.75, 1.0]], ice_cmap(np.linspace(0, 1, n_ice))])
-        cmap_cb = ListedColormap(all_c)
-        bounds = np.linspace(0, 1, 2 + n_ice + 1)
-        cb = plt.colorbar(plt.cm.ScalarMappable(cmap=cmap_cb, norm=BoundaryNorm(bounds, cmap_cb.N)), ax=ax, fraction=0.046)
-        span = bounds[-1] - bounds[2]
-        cb.set_ticks([bounds[0] + (bounds[1] - bounds[0]) / 2, bounds[1] + (bounds[2] - bounds[1]) / 2,
-                      bounds[2] + span * 0.25, bounds[2] + span * 0.50, bounds[2] + span * 0.75,
-                      bounds[-1] - span / n_ice])
-        cb.set_ticklabels(["land", "water", f"{MASK_SCALE*0.25:.0f}cm", f"{MASK_SCALE*0.50:.0f}cm",
-                           f"{MASK_SCALE*0.75:.0f}cm", f"{MASK_SCALE:.0f}cm"], fontsize=6)
-
-    for row, idx in enumerate(idxs):
-        img = images_np[idx]
-        t = true_masks[idx, :, :, 0]
-        m = q50_pred[idx, :, :, 0]
-        iw = (qs_pred[idx, :, :, Q90] - qs_pred[idx, :, :, Q10]) * MASK_SCALE
-        q10 = qs_pred[idx, :, :, Q10] * MASK_SCALE
-        q90 = qs_pred[idx, :, :, Q90] * MASK_SCALE
-        err = signed_error(m, t)
-        ice = t > ICE_MIN_NORM * MASK_SCALE
-        ts_label = extract_timestamp_from_filename(filenames[idx])
-
-        axes[row, 0].imshow(np.clip(img[:, :, 0:3] * S1_SCALE, 0, 1))
-        axes[row, 0].set_title("SAR (HH=R HV=G CC=B)", fontsize=7)
-        axes[row, 1].imshow(np.clip(img[:, :, 3:6] * AMSR2_SCALE, 0, 1))
-        axes[row, 1].set_title("AMSR2", fontsize=8)
-        axes[row, 2].imshow(img[:, :, 9] * HIGHTSI_SCALE, cmap="cividis")
-        axes[row, 2].set_title("HIGHTSI", fontsize=8)
-        axes[row, 3].imshow(_make_thickness_rgb(t))
-        axes[row, 3].set_title(f"True\n{ts_label}  (idx{idx})", fontsize=7)
-        _add_thickness_colorbar(axes[row, 3])
-
-        no_ice_px = t <= 1.0
-        halluc_px = no_ice_px & (m >= HALLUC_THRESH_CM)
-        halluc_pct = float(halluc_px.sum()) / float(no_ice_px.sum() + 1e-6) * 100
-        axes[row, 4].imshow(_make_thickness_rgb(m, true_t_cm=t))
-        axes[row, 4].set_title(f"q50, halluc={halluc_pct:.2f}% (n={int(halluc_px.sum())})", fontsize=7)
-        _add_thickness_colorbar(axes[row, 4])
-
-        mx_e = float(np.abs(err[ice]).max()) if ice.any() else 1.0
-        mx_e = mx_e if mx_e > 0 else 1.0
-        im = axes[row, 5].imshow(err, cmap="seismic", vmin=-mx_e, vmax=mx_e)
-        axes[row, 5].set_title(f"Error (q50 - true)\nMAE={np.abs(err[ice]).mean():.2f}cm" if ice.any() else "Error", fontsize=8)
-        plt.colorbar(im, ax=axes[row, 5], fraction=0.046)
-
-        iw_masked = np.zeros((*t.shape, 3), dtype=np.float32)
-        vmax_iw = 1.0
+def cbar(ax, mappable, label=""):
+    if not SHOW_COLORBARS:
+        return
+    cax = make_axes_locatable(ax).append_axes("right", size="4%", pad=0.03)
+    cb = plt.colorbar(mappable, cax=cax)
+    cb.ax.tick_params(labelsize=8)
+    if label:
+        cb.set_label(label, fontsize=8)
+ 
+ 
+def no_cbar(ax):
+    """keeps the colorbar space empty incase SHOW_COLOR>BARS=False, to keep the panel size same"""
+    if not SHOW_COLORBARS:
+        return
+    make_axes_locatable(ax).append_axes("right", size="4%", pad=0.03).set_visible(False)
+ 
+ 
+def note(ax, text):
+    ax.text(0.02, 0.98, text, transform=ax.transAxes, fontsize=8, va="top", ha="left",
+            bbox=dict(boxstyle="round,pad=0.2", facecolor="white", alpha=0.75, lw=0))
+ 
+ 
+def scalebar(ax):
+    ax.add_artist(ScaleBar(PIXEL_KM, units="km", fixed_value=50, fixed_units="km", location="lower left",
+                           box_alpha=0.75, color="black", font_properties={"size": 8}))
+ 
+ 
+def sar_db(x, db_range):
+    """Normalised SAR value (DN/255) back to sigma0 in dB, inverting the linear [lo, hi] dB -> [0, 255] scaling"""
+    lo, hi = db_range
+    return lo + x * (hi - lo)
+ 
+ 
+def thickness_rgb(thick_cm, ref_cm, vmax, show_halluc=False):
+    """Land dark grey, open water light grey, ice coloured on 2..vmax cm. With show_halluc, hallucinated ice
+    is colored as ice"""
+    land, water, ice = ref_cm == 0.0, (ref_cm > 0.0) & (ref_cm <= ICE_MIN_CM), ref_cm > ICE_MIN_CM
+    rgb = np.zeros((*thick_cm.shape, 3), np.float32)
+    col = ICE_CMAP(thick_cm / vmax)[..., :3]
+    rgb[land], rgb[water], rgb[ice] = LAND_RGB, WATER_RGB, col[ice]
+    if show_halluc:
+        halluc = (land | water) & (thick_cm >= HALLUC_THRESH_CM)
+        rgb[halluc] = col[halluc]
+    return rgb
+ 
+ 
+def masked_rgb(data, ice, cmap, vmax):
+    rgb = plt.get_cmap(cmap)(data / vmax)[..., :3].astype(np.float32)
+    rgb[~ice] = 0.18
+    return rgb
+ 
+ 
+def new_figure(n_rows, n_cols, panel_in=PANEL_INCHES):
+    fig_w, fig_h = n_cols * (panel_in + 0.3), n_rows * panel_in + 0.9
+    fig, axes = plt.subplots(n_rows, n_cols, figsize=(fig_w, fig_h), squeeze=False)
+    fig.subplots_adjust(left=0.005, right=0.985, top=1 - 0.85 / fig_h, bottom=0.005, wspace=0.10, hspace=0.02)
+    fig.title_y = 1 - 0.2 / fig_h 
+    for ax in axes.ravel():
+        ax.set_xticks([])
+        ax.set_yticks([])
+    return fig, axes
+ 
+ 
+ 
+def plot_examples(rows, out_path, title, amsr2_lim):
+    """7 columns: SAR HH, SAR HV, AMSR2 6.9GHz, HIGHTSI, reference, bestrun q50, error"""
+    headers = ["SAR HH (dB)", "SAR HV (dB)", "AMSR2 6.9 GHz V-pol (K)", "HIGHTSI (cm)", "Reference (cm)",
+               "Best-run q50 (cm)", "Error q50 - ref. (cm)"]
+    fig, axes = new_figure(len(rows), 7)
+    for r, d in enumerate(rows):
+        img, t, qs = d["img"], d["true"], d["qs_best"]
+        m = qs[..., Q50]
+        ice = t > ICE_MIN_CM
+        err = m - t
+        vmax_t = max(MASK_UPPER_LIMIT, float(m.max()), float(t.max())) 
+ 
+        ax = axes[r, 0]
+        cbar(ax, ax.imshow(sar_db(img[..., 0], HH_DB), cmap="gray", vmin=HH_DB[0], vmax=HH_DB[1],
+                           interpolation="nearest"))
+        ax = axes[r, 1]
+        cbar(ax, ax.imshow(sar_db(img[..., 1], HV_DB), cmap="gray", vmin=HV_DB[0], vmax=HV_DB[1],
+                           interpolation="nearest"))
+        ax = axes[r, 2]
+        tb = img[..., 3] * AMSR2_SCALE / 100.0
+        cbar(ax, ax.imshow(tb, cmap="viridis", vmin=amsr2_lim[0], vmax=amsr2_lim[1], interpolation="nearest"))
+        ax = axes[r, 3]
+        h = img[..., 9] * HIGHTSI_SCALE
+        cbar(ax, ax.imshow(h, cmap=ICE_CMAP, vmin=0, vmax=vmax_t, interpolation="nearest"))
+        ax = axes[r, 4]
+        ax.imshow(thickness_rgb(t, t, vmax_t), interpolation="nearest")
+        cbar(ax, plt.cm.ScalarMappable(cmap=ICE_CMAP, norm=plt.Normalize(0, vmax_t)))
+        note(ax, d["ts"])
+        ax = axes[r, 5]
+        no_ice = ~ice
+        h_px = no_ice & (m >= HALLUC_THRESH_CM)
+        ax.imshow(thickness_rgb(m, t, vmax_t, show_halluc=True), interpolation="nearest")
+        cbar(ax, plt.cm.ScalarMappable(cmap=ICE_CMAP, norm=plt.Normalize(0, vmax_t)))
+        note(ax, f"halluc. {100 * h_px.sum() / max(no_ice.sum(), 1):.2f}% ({int(h_px.sum())} px)")
+        ax = axes[r, 6]
+        e_max = max(float(np.abs(err).max()), 1e-6)
+        cbar(ax, ax.imshow(err, cmap="seismic", vmin=-e_max, vmax=e_max, interpolation="nearest"))
         if ice.any():
-            vmax_iw = float(iw[ice].max()) if iw[ice].max() > 0 else 1.0
-            iw_masked[ice] = plt.cm.YlOrRd(np.clip(iw / vmax_iw, 0.0, 1.0))[ice, :3]
-        axes[row, 6].imshow(iw_masked)
-        axes[row, 6].set_title(f"IW [q10,q90]\nmean={iw[ice].mean():.2f}cm" if ice.any() else "IW [q10,q90]", fontsize=8)
-        sm_iw = plt.cm.ScalarMappable(cmap="YlOrRd", norm=plt.Normalize(vmin=0, vmax=vmax_iw))
-        sm_iw.set_array([])
-        plt.colorbar(sm_iw, ax=axes[row, 6], fraction=0.046)
-
-        covered = ice & (t >= q10) & (t <= q90)
-        cov_rgb = np.zeros((*t.shape, 3), dtype=np.float32)
-        cov_rgb[covered, 1] = 0.8
-        cov_rgb[ice & ~covered, 0] = 0.9
-        axes[row, 7].imshow(cov_rgb)
-        cov_frac = float(covered[ice].mean()) if ice.any() else 0.0
-        axes[row, 7].set_title(f"Coverage [q10,q90]\ngreen={cov_frac*100:.2f}  red={(1-cov_frac)*100:.2f}", fontsize=8)
-        for c in range(8):
-            axes[row, c].axis("off")
-    plt.suptitle(f"Examples [{label}], images {list(idxs)}", fontsize=12)
-    plt.tight_layout()
-    plt.savefig(outdir / f"examples_{label}.png", bbox_inches="tight", dpi=120)
-    plt.close()
-
-
-def plot_examples(images_np, true_masks, q50_pred, qs_pred, outdir, filenames, chosen, label="",
-                  n_groups=N_GROUPS, n_per_group=N_PER_GROUP):
+            note(ax, f"MAE (ice) {np.abs(err[ice]).mean():.2f} cm")
+            
+        ax_sbar = axes[-1, 0]
+        scalebar(ax_sbar)
+ 
+    for c, hd in enumerate(headers):
+        axes[0, c].set_title(hd, fontsize=10, fontweight="bold")
+    fig.suptitle(title, fontsize=12, fontweight="bold", y=fig.title_y)
+    fig.savefig(out_path, dpi=200, bbox_inches="tight")
+    plt.close(fig)
+ 
+ 
+def plot_uncertainty(rows, out_path, title):
+    """7 columns: reference, bestrun q50, ensemble q50, aleatoric IW, epistemic unc, total unc,
+    80% coverage"""
+    headers = ["Reference (cm)", "Best-run q50 (cm)", "Ensemble q50 (cm)", "Aleatoric, mean IW (cm)",
+               "Epistemic, std of q50 (cm)", "Total (cm)", "Coverage, best-run [q10, q90]"]
+    fig, axes = new_figure(len(rows), 7)
+    for r, d in enumerate(rows):
+        t = d["true"]
+        ice = t > ICE_MIN_CM
+        qs_runs = d["qs_runs"]
+        ens = qs_runs.mean(axis=0)
+        ala = (qs_runs[..., Q90] - qs_runs[..., Q10]).mean(axis=0)
+        epi = qs_runs[..., Q50].std(axis=0)
+        tot = np.sqrt(ala ** 2 + epi ** 2)
+        best = d["qs_best"][..., Q50]
+        vmax_t = max(MASK_UPPER_LIMIT, float(best.max()), float(ens[..., Q50].max()), float(t.max()))
+        panels = [(t, "Blues", vmax_t, d["ts"]), (best, "Blues", vmax_t, None), (ens[..., Q50], "Blues", vmax_t, None),
+                  (ala, "Reds", None, None), (epi, "Purples", None, None), (tot, "plasma", None, None)]
+        for c, (data, cmap, vmax, txt) in enumerate(panels):
+            ax = axes[r, c]
+            vmax = vmax if vmax is not None else (max(float(data[ice].max()), 1e-6) if ice.any() else 1.0)
+            ax.imshow(masked_rgb(data, ice, cmap, vmax), interpolation="nearest")
+            cbar(ax, plt.cm.ScalarMappable(cmap=cmap, norm=plt.Normalize(0, vmax)))
+            if ice.any():
+                note(ax, (txt + "\n" if txt else "") + f"mean {data[ice].mean():.2f} cm")
+ 
+        ax = axes[r, 6]
+        q10, q90 = d["qs_best"][..., Q10], d["qs_best"][..., Q90]
+        cov = ice & (t >= q10) & (t <= q90)
+        rgb = np.zeros((*t.shape, 3), np.float32)
+        rgb[cov, 1], rgb[ice & ~cov, 0] = 0.8, 0.9
+        ax.imshow(rgb, interpolation="nearest")
+        no_cbar(ax)
+        if ice.any():
+            note(ax, f"covered {100 * cov[ice].mean():.1f}%")
+    for c, hd in enumerate(headers):
+        axes[0, c].set_title(hd, fontsize=10, fontweight="bold")
+    ax_sbar = axes[-1, 0]
+    scalebar(ax_sbar)    
+    fig.suptitle(title, fontsize=12, fontweight="bold", y=fig.title_y)
+    fig.savefig(out_path, dpi=200, bbox_inches="tight")
+    plt.close(fig)
+    
+    
+def plot_example_unc_sets(test_imgs, true_cm, qs_runs_norm, best_run_idx, filenames, chosen, out_dir, label,
+                      n_groups=N_GROUPS, n_per_group=N_PER_GROUP):
+    """Example and uncertainty plots for every set of n_per_group images in chosen group"""
+    used = np.unique(np.asarray(chosen[:n_groups * n_per_group]))
+    tb = np.asarray(test_imgs[used, ..., 3], dtype=np.float64) * AMSR2_SCALE / 100.0   #6.9GHz AMSR2 ch
+    amsr2_lim = (float(tb.min()), float(tb.max()))
     for g in range(n_groups):
         idxs = chosen[g * n_per_group:(g + 1) * n_per_group]
-        if len(idxs):
-            _plot_examples_group(images_np, true_masks, q50_pred, qs_pred, outdir, f"{label}_set{g+1:02d}", idxs, filenames)
-
-
-def _plot_uncertainty_maps_group(true_masks, best_run_q50_cm, avg_q50_cm,
-                                 ala_iw_cm, epi_std_cm, tot_unc_cm,
-                                 outdir, label, idxs, filenames):
-    n = len(idxs)
-    fig, axes = plt.subplots(n, 6, figsize=(20, 4 * n))
-    if n == 1:
-        axes = axes[np.newaxis, :]
-
-    def _masked(data, ice, cmap_name, vmax):
-        rgb = plt.get_cmap(cmap_name)(np.clip(data / vmax, 0.0, 1.0))[..., :3].astype(np.float32)
-        rgb[~ice] = 0.18
-        return rgb
-
-    for row, idx in enumerate(idxs):
-        t = true_masks[idx, :, :, 0] * MASK_SCALE
-        ice = t > (ICE_MIN_NORM * MASK_SCALE)
-        ts_label = extract_timestamp_from_filename(filenames[idx])
-        b_q50, a_q50 = best_run_q50_cm[idx], avg_q50_cm[idx]
-        ala, epi, tot = ala_iw_cm[idx], epi_std_cm[idx], tot_unc_cm[idx]
-        for col, (data, cmap, title) in enumerate([
-                (t, "Blues", f"True\n{ts_label}  (idx{idx})"),
-                (b_q50, "Blues", f"Best run q50\n{b_q50[ice].mean():.2f}cm mean"),
-                (a_q50, "Blues", f"Ensemble q50\n{a_q50[ice].mean():.2f}cm mean"),
-                (ala, "Reds", f"Aleatoric (IW)\n{ala[ice].mean():.2f}cm mean"),
-                (epi, "Purples", f"Epistemic (std)\n{epi[ice].mean():.2f}cm mean"),
-                (tot, "plasma", f"Total unc\n{tot[ice].mean():.2f}cm mean")]):
-            vmax = MASK_SCALE if cmap == "Blues" else (float(data[ice].max()) if ice.any() and data[ice].max() > 0 else 1.0)
-            axes[row, col].imshow(_masked(data, ice, cmap, vmax))
-            axes[row, col].set_title(title, fontsize=9)
-            axes[row, col].axis("off")
-            sm = plt.cm.ScalarMappable(cmap=cmap, norm=plt.Normalize(vmin=0, vmax=vmax))
-            sm.set_array([])
-            plt.colorbar(sm, ax=axes[row, col], fraction=0.046)
-    plt.suptitle(f"Uncertainty decomposition [{label}]", fontsize=12)
-    plt.tight_layout()
-    plt.savefig(outdir / f"uncertainty_maps_{label}.png", bbox_inches="tight", dpi=120)
-    plt.close()
-
-
-def plot_uncertainty_maps(true_masks, best_run_q50_cm, avg_q50_cm, ala_iw_cm, epi_std_cm, tot_unc_cm, outdir, filenames,
-                          chosen, label="", n_groups=N_GROUPS, n_per_group=N_PER_GROUP):
-    for g in range(n_groups):
-        idxs = chosen[g * n_per_group:(g + 1) * n_per_group]
-        if len(idxs):
-            _plot_uncertainty_maps_group(true_masks, best_run_q50_cm, avg_q50_cm, ala_iw_cm, epi_std_cm, tot_unc_cm,
-                                         outdir, f"{label}_set{g+1:02d}", idxs, filenames)
+        if not len(idxs):
+            continue
+        rows = [dict(img=np.asarray(test_imgs[i]), true=true_cm[i, ..., 0],
+                     ts=f"{extract_timestamp_from_filename(filenames[i])} (idx {i})",
+                     qs_best=qs_runs_norm[best_run_idx, i] * MASK_SCALE,
+                     qs_runs=qs_runs_norm[:, i] * MASK_SCALE) for i in idxs]
+        tag = f"{label}_set{g + 1:02d}"
+        plot_examples(rows, out_dir / f"examples_{tag}.png",
+                      f"Test examples, {label}, set {g + 1}", amsr2_lim)
+        plot_uncertainty(rows, out_dir / f"uncertainty_maps_{tag}.png",
+                         f"Uncertainty decomposition, {label}, set {g + 1}")
 
 
 def _plot_hallucination_group(true_cm, best_q50_cm, test_imgs, idxs,

@@ -301,10 +301,7 @@ def run_train_mode():
     assert len(test_filenames) == N, "Filename count != test size; indices would misalign"
     chosen = _sample_indices_with_thick_quota(true_cm, N, total_needed=TOTAL_NEEDED, min_thick=MIN_THICK_IMGS,
                                               thick_thresh_cm=THICK_THRESH_CM, seed=42)
-    plot_examples(test_imgs, true_cm, best_run_data["q50_cm"], best_run_data["qs_norm"], outdir=OUTDIR,
-                  filenames=test_filenames, chosen=chosen, label=f"{ARCH_NAME}_bestrun")
-    plot_uncertainty_maps(test_masks, best_q50_cm, ens_q50_cm, ala_cm, epi_cm, tot_cm, outdir=OUTDIR,
-                          filenames=test_filenames, chosen=chosen, label=ARCH_NAME)
+    plot_example_unc_sets(test_imgs, true_cm, qs_runs, best_run_idx, test_filenames, chosen, OUTDIR, ARCH_NAME)
 
     ice_px = true_cm.flatten() > ICE_MIN_NORM * MASK_SCALE
     y_ice = true_cm.flatten()[ice_px]

@@ -291,10 +291,7 @@ def evaluate_weight_type(weight_type, test_imgs, test_masks, test_filenames, ski
     if not skip_plots:
         chosen = _sample_indices_with_thick_quota(true_cm, N, total_needed=TOTAL_NEEDED, min_thick=MIN_THICK_IMGS,
                                                   thick_thresh_cm=THICK_THRESH_CM, seed=42)
-        plot_examples(test_imgs, true_cm, best_q50_cm[..., np.newaxis], qs_runs[best_run_idx], out,
-                      filenames=test_filenames, chosen=chosen, label=f"{label}_bestrun")
-        plot_uncertainty_maps(test_masks, best_q50_cm, ens_q50_cm, ala_cm, epi_cm, tot_cm, out,
-                              filenames=test_filenames, chosen=chosen, label=label)
+        plot_example_unc_sets(test_imgs, true_cm, qs_runs, best_run_idx, test_filenames, chosen, OUTDIR, ARCH_NAME)
 
     del qs_runs, ens_qs_cm, ens_qs_norm, ala_cm, epi_cm, tot_cm
     gc.collect()
